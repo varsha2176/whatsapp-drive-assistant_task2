@@ -1,0 +1,342 @@
+{
+  "name": "WhatsApp Google Drive Assistant",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-whatsapp",
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "whatsapp-drive-assistant"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse WhatsApp message and extract command\nconst body = $input.first().json.Body || '';\nconst from = $input.first().json.From || '';\nconst messageId = $input.first().json.MessageSid || '';\n\n// Clean the message body\nconst message = body.trim().toUpperCase();\n\n// Parse command structure\nlet command = null;\nlet path = null;\nlet targetPath = null;\n\nif (message.startsWith('LIST ')) {\n  command = 'LIST';\n  path = message.substring(5).trim();\n} else if (message.startsWith('DELETE ')) {\n  command = 'DELETE';\n  path = message.substring(7).trim();\n} else if (message.startsWith('MOVE ')) {\n  const parts = message.substring(5).trim().split(' ');\n  if (parts.length >= 2) {\n    command = 'MOVE';\n    path = parts[0];\n    targetPath = parts[1];\n  }\n} else if (message.startsWith('SUMMARY ')) {\n  command = 'SUMMARY';\n  path = message.substring(8).trim();\n} else if (message === 'HELP') {\n  command = 'HELP';\n} else {\n  command = 'UNKNOWN';\n}\n\n// Security check for dangerous operations\nlet requiresConfirmation = false;\nif (command === 'DELETE' && !message.includes('CONFIRM')) {\n  requiresConfirmation = true;\n}\n\nreturn {\n  json: {\n    originalMessage: body,\n    from: from,\n    messageId: messageId,\n    command: command,\n    path: path,\n    targetPath: targetPath,\n    requiresConfirmation: requiresConfirmation,\n    timestamp: new Date().toISOString()\n  }\n};"
+      },
+      "id": "parse-command",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "help-condition",
+              "leftValue": "={{ $json.command }}",
+              "rightValue": "HELP",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "route-command",
+      "name": "Route Command",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "search",
+        "query": "={{ 'parents in \"' + $json.folderId + '\"' }}",
+        "options": {
+          "fields": "files(id,name,mimeType,size,modifiedTime,parents)"
+        }
+      },
+      "id": "list-files",
+      "name": "List Files",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "delete",
+        "fileId": "={{ $json.fileId }}"
+      },
+      "id": "delete-file",
+      "name": "Delete File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "update",
+        "fileId": "={{ $json.fileId }}",
+        "updateFields": {
+          "parents": "={{ $json.newParentId }}"
+        }
+      },
+      "id": "move-file",
+      "name": "Move File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resolve Google Drive folder path to folder ID\nconst path = $json.path;\n\nif (!path || path === '/') {\n  return { json: { folderId: 'root', resolvedPath: '/' } };\n}\n\n// For this example, we'll use a simple mapping\n// In production, you'd want to traverse the folder structure\nconst folderMappings = {\n  '/ProjectX': '1ABC123_ProjectX_FolderID',\n  '/Archive': '1DEF456_Archive_FolderID',\n  '/Documents': '1GHI789_Documents_FolderID'\n};\n\nconst folderId = folderMappings[path] || 'root';\n\nreturn {\n  json: {\n    folderId: folderId,\n    resolvedPath: path,\n    originalPath: path\n  }\n};"
+      },
+      "id": "resolve-path",
+      "name": "Resolve Path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "download",
+        "fileId": "={{ $json.id }}",
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "txt",
+              "sheetsToFormat": "csv",
+              "slidesToFormat": "txt"
+            }
+          }
+        }
+      },
+      "id": "download-file",
+      "name": "Download File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1120, 500]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 500
+        },
+        "prompt": "=Summarize the following document content in 2-3 bullet points. Focus on key information and main topics:\n\nDocument: {{ $json.name }}\nContent: {{ $json.data }}\n\nProvide a concise summary:"
+      },
+      "id": "ai-summarize",
+      "name": "AI Summarize",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1340, 500]
+    },
+    {
+      "parameters": {
+        "accountSid": "={{ $vars.TWILIO_ACCOUNT_SID }}",
+        "authToken": "={{ $vars.TWILIO_AUTH_TOKEN }}",
+        "fromPhoneNumber": "={{ $vars.TWILIO_WHATSAPP_NUMBER }}",
+        "toPhoneNumber": "={{ $json.from }}",
+        "message": "={{ $json.responseMessage }}"
+      },
+      "id": "send-whatsapp-response",
+      "name": "Send WhatsApp Response",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format response based on command type\nconst command = $json.command;\nconst data = $json;\n\nlet responseMessage = '';\n\nswitch (command) {\n  case 'HELP':\n    responseMessage = `🤖 *WhatsApp Drive Assistant Commands:*\n\n📁 LIST /folder - List files in folder\n🗑️ DELETE /path/file.ext CONFIRM - Delete file (requires CONFIRM)\n📦 MOVE /source/file.ext /target/ - Move file\n📄 SUMMARY /folder - Summarize documents\n❓ HELP - Show this help\n\n*Examples:*\n• LIST /ProjectX\n• DELETE /ProjectX/old.pdf CONFIRM\n• MOVE /ProjectX/report.pdf /Archive/\n• SUMMARY /ProjectX`;\n    break;\n    \n  case 'LIST':\n    if (data.files && data.files.length > 0) {\n      responseMessage = `📁 *Files in ${data.path}:*\\n\\n`;\n      data.files.forEach((file, index) => {\n        const size = file.size ? `(${Math.round(file.size / 1024)}KB)` : '';\n        responseMessage += `${index + 1}. ${file.name} ${size}\\n`;\n      });\n    } else {\n      responseMessage = `📁 No files found in ${data.path}`;\n    }\n    break;\n    \n  case 'DELETE':\n    if (data.requiresConfirmation) {\n      responseMessage = `⚠️ *Confirmation Required*\\n\\nTo delete ${data.path}, reply with:\\nDELETE ${data.path} CONFIRM`;\n    } else {\n      responseMessage = `✅ File deleted: ${data.path}`;\n    }\n    break;\n    \n  case 'MOVE':\n    responseMessage = `✅ File moved from ${data.path} to ${data.targetPath}`;\n    break;\n    \n  case 'SUMMARY':\n    if (data.summaries && data.summaries.length > 0) {\n      responseMessage = `📄 *Summary for ${data.path}:*\\n\\n`;\n      data.summaries.forEach((summary, index) => {\n        responseMessage += `*${summary.fileName}:*\\n${summary.summary}\\n\\n`;\n      });\n    } else {\n      responseMessage = `📄 No documents found to summarize in ${data.path}`;\n    }\n    break;\n    \n  default:\n    responseMessage = `❌ Unknown command. Send HELP for available commands.`;\n}\n\nreturn {\n  json: {\n    ...data,\n    responseMessage: responseMessage\n  }\n};"
+      },
+      "id": "format-response",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "appendOrUpdate",
+        "documentId": "={{ $vars.AUDIT_SHEET_ID }}",
+        "sheetName": "Audit Log",
+        "columnToMatchOn": "A",
+        "valueToMatchOn": "={{ $json.messageId }}",
+        "options": {
+          "cellFormat": "USER_ENTERED",
+          "useAppend": true
+        },
+        "fieldsUi": {
+          "values": [
+            {
+              "fieldId": "A",
+              "fieldValue": "={{ $json.messageId }}"
+            },
+            {
+              "fieldId": "B",
+              "fieldValue": "={{ $json.timestamp }}"
+            },
+            {
+              "fieldId": "C",
+              "fieldValue": "={{ $json.from }}"
+            },
+            {
+              "fieldId": "D",
+              "fieldValue": "={{ $json.command }}"
+            },
+            {
+              "fieldId": "E",
+              "fieldValue": "={{ $json.path }}"
+            },
+            {
+              "fieldId": "F",
+              "fieldValue": "={{ $json.originalMessage }}"
+            },
+            {
+              "fieldId": "G",
+              "fieldValue": "SUCCESS"
+            }
+          ]
+        }
+      },
+      "id": "audit-log",
+      "name": "Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "OK"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 300]
+    }
+  ],
+  "connections": {
+    "WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Route Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Command": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve Path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Path": {
+      "main": [
+        [
+          {
+            "node": "List Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Files": {
+      "main": [
+        [
+          {
+            "node": "Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Response": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-31T17:33:39.000Z",
+  "versionId": "1"
+}
